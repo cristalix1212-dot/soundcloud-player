@@ -1,0 +1,56 @@
+@echo off
+rem SoundCloud Player launcher
+rem
+rem The native window needs an install path without Cyrillic characters
+rem (pythonnet cannot load a .NET assembly from such a path). If this copy sits
+rem under such a path it is copied to %SystemDrive%\SoundCloudPlayer and started
+rem from there.
+setlocal enabledelayedexpansion
+cd /d "%~dp0"
+
+if not exist "SoundCloudPlayer.exe" (
+  echo SoundCloudPlayer.exe not found next to this file.
+  pause
+  exit /b 1
+)
+
+set "TARGET=%SystemDrive%\SoundCloudPlayer"
+set "RUN=%~dp0SoundCloudPlayer.exe"
+set "DATADIR=%~dp0data"
+
+if /i not "%~dp0"=="%TARGET%\" (
+  if not exist "%TARGET%\SoundCloudPlayer.exe" (
+    echo Preparing %TARGET% ...
+    mkdir "%TARGET%" >nul 2>nul
+    if exist "%TARGET%" xcopy "%~dp0*" "%TARGET%\" /E /I /Y /Q >nul 2>nul
+  )
+  if exist "%TARGET%\SoundCloudPlayer.exe" (
+    set "RUN=%TARGET%\SoundCloudPlayer.exe"
+    set "DATADIR=%TARGET%\data"
+  )
+)
+
+if exist "%DATADIR%\url.txt" del /q "%DATADIR%\url.txt" >nul 2>nul
+echo Starting SoundCloud Player...
+start "" "%RUN%"
+
+for /l %%i in (1,1,20) do (
+  ping -n 2 127.0.0.1 >nul
+  tasklist /FI "WINDOWTITLE eq SoundCloud Player" 2>nul | find /i "SoundCloudPlayer.exe" >nul && goto done
+)
+goto browser
+
+:done
+exit /b 0
+
+:browser
+if not exist "%DATADIR%\url.txt" (
+  echo The app did not start. See data\app.log for details.
+  pause
+  exit /b 1
+)
+set "SCP_URL="
+set /p SCP_URL=<"%DATADIR%\url.txt"
+if not defined SCP_URL set "SCP_URL=http://127.0.0.1:8770"
+start "" "%SCP_URL%"
+exit /b 0

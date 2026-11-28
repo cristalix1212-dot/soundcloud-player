@@ -1,0 +1,103 @@
+/* ───────────────── SoundCloud Player — player bar & tweaks ───────────────── */
+
+body.has-player .content { padding-bottom: 104px; }
+body.has-player .queue-drawer { bottom: 84px; }
+
+/* ── player bar ── */
+.playerbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+  display: grid; grid-template-columns: minmax(180px, 1fr) minmax(320px, 2.1fr) minmax(140px, .8fr);
+  gap: 18px; align-items: center;
+  padding: 10px 20px;
+  background: color-mix(in srgb, var(--bg-2) 92%, transparent);
+  border-top: 1px solid var(--border);
+  backdrop-filter: blur(14px);
+}
+.pb-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pb-cover {
+  width: 54px; height: 54px; flex: none; border-radius: 9px; overflow: hidden;
+  background: var(--bg-3); display: grid; place-items: center;
+  color: var(--text-3); font-size: 20px;
+}
+.pb-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pb-meta { min-width: 0; }
+.pb-title {
+  font-size: 13.5px; font-weight: 650; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pb-artist { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.pb-center { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pb-controls { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.pb-btn {
+  width: 34px; height: 34px; border: 0; border-radius: 9px; background: transparent;
+  color: var(--text-2); font-size: 14px; display: grid; place-items: center;
+  transition: color .14s, background .14s;
+}
+.pb-btn:hover { color: var(--text); background: var(--bg-hover); }
+.pb-btn.active { color: var(--sc); }
+.pb-play {
+  width: 42px; height: 42px; border-radius: 50%;
+  background: var(--sc); color: #fff; font-size: 15px;
+  box-shadow: 0 6px 16px rgba(255, 85, 0, .3);
+}
+.pb-play:hover { background: var(--sc-2); color: #fff; }
+.pb-play.busy { opacity: .75; }
+
+.pb-seek { display: flex; align-items: center; gap: 9px; }
+.pb-time {
+  font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums;
+  min-width: 38px; text-align: center;
+}
+.pb-seek input[type="range"] {
+  flex: 1; height: 4px; -webkit-appearance: none; appearance: none;
+  background: var(--bg-3); border-radius: 3px; outline: none; cursor: pointer;
+}
+.pb-seek input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--sc); border: 0;
+}
+.pb-seek input[type="range"]:disabled { opacity: .5; cursor: default; }
+
+.pb-right { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.pb-right input[type="range"] {
+  width: 92px; height: 4px; -webkit-appearance: none; appearance: none;
+  background: var(--bg-3); border-radius: 3px; outline: none; cursor: pointer;
+}
+.pb-right input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 11px; height: 11px; border-radius: 50%;
+  background: var(--sc); border: 0;
+}
+
+/* playing indicator on rows */
+.row.playing .t { color: var(--sc); }
+.row.playing .play { color: #fff; background: var(--sc); border-color: var(--sc); }
+.eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 13px; margin-right: 6px; }
+.eq i { width: 2.5px; background: var(--sc); border-radius: 2px; animation: eqbar .9s ease-in-out infinite; }
+.eq i:nth-child(1) { height: 40%; animation-delay: 0s; }
+.eq i:nth-child(2) { height: 100%; animation-delay: .18s; }
+.eq i:nth-child(3) { height: 65%; animation-delay: .36s; }
+@keyframes eqbar { 0%, 100% { transform: scaleY(.45); } 50% { transform: scaleY(1); } }
+body.paused .eq i { animation-play-state: paused; }
+
+.mem-chip {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 10px; border-radius: 9px; background: var(--panel);
+  border: 1px solid var(--border); color: var(--text-2); font-size: 12px;
+  font-variant-numeric: tabular-nums; width: 100%;
+}
+
+/* queue rows reuse .queue-item but need play affordance */
+.queue-item.cur { border-color: var(--sc); background: var(--sc-soft); }
+
+/* ── low-power mode while the window is hidden/minimised ── */
+body.lowpower .wave i { animation: none !important; }
+body.lowpower .eq i { animation: none !important; }
+body.lowpower * { transition: none !important; }
+body.lowpower .row:hover, body.lowpower .entity:hover { transform: none !important; }
+
+@media (max-width: 900px) {
+  .playerbar { grid-template-columns: 1fr auto; gap: 10px; padding: 8px 12px; }
+  .pb-right { display: none; }
+  body.has-player .content { padding-bottom: 118px; }
+}

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundCloud Player</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ version }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/player.css') }}?v={{ version }}">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ff5500'/><path d='M11 11v10M16 8v16M21 12v8' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+</head>
+<body class="has-player">
+<div id="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-cloud" viewBox="0 0 64 40" aria-hidden="true">
+        <path d="M4 34h56M4 27h10M4 20h10M4 13h4M18 34h38M18 27h6M18 20h6M28 34V9M36 34V5M44 34V11M52 34V17M8 34V22"
+              stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+      </svg>
+      <div class="brand-text">
+        <strong>SoundCloud</strong>
+        <span>Player</span>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-item active" data-view="home"><span class="nav-ico">⌂</span><span>Главная</span></button>
+      <button class="nav-item" data-view="search"><span class="nav-ico">⌕</span><span>Поиск</span></button>
+      <button class="nav-item" data-view="recent"><span class="nav-ico">◷</span><span>Недавние</span></button>
+      <button class="nav-item" data-view="settings"><span class="nav-ico">⚙</span><span>Настройки</span></button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="mem-chip" id="memChip" title="Потребление памяти">— МБ</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <form class="searchbar" id="searchForm" autocomplete="off">
+        <span class="search-ico">⌕</span>
+        <input type="text" id="searchInput" placeholder="Ссылка на трек, плейлист или профиль — или поиск по названию…" spellcheck="false">
+        <select id="searchKind" class="kind-select">
+          <option value="all">Везде</option>
+          <option value="tracks">Треки</option>
+          <option value="playlists">Плейлисты</option>
+          <option value="users">Профили</option>
+        </select>
+        <button class="btn btn-primary" type="submit">Найти</button>
+      </form>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="themeBtn" title="Сменить тему">◐</button>
+        <button class="icon-btn" id="queueToggle" title="Очередь">☰ <span id="queueBadge" class="badge hidden">0</span></button>
+      </div>
+    </header>
+
+    <div class="content" id="content">
+      <!-- HOME -->
+      <section class="view active" id="view-home">
+        <div class="hero">
+          <div class="hero-inner">
+            <h1>Слушайте SoundCloud<br>без рекламы</h1>
+            <p>Прямой поток с серверов SoundCloud — <strong>без рекламных вставок</strong>,
+               без баннеров и трекеров. Вставьте ссылку или найдите трек.</p>
+            <div class="hero-row">
+              <input type="text" id="quickUrl" class="hero-input" placeholder="https://soundcloud.com/…">
+              <button class="btn btn-primary btn-lg" id="quickBtn">Открыть</button>
+            </div>
+          </div>
+          <div class="hero-art" aria-hidden="true"><div class="wave" id="heroWave"></div></div>
+        </div>
+        <div class="recent">
+          <h2>Недавно слушали</h2>
+          <div id="recentList" class="results-body empty-state">Пока пусто</div>
+        </div>
+      </section>
+
+      <!-- SEARCH -->
+      <section class="view" id="view-search">
+        <div id="resultsHeader" class="results-header hidden">
+          <div>
+            <div class="crumb" id="crumb"></div>
+            <h2 id="resultsTitle">Результаты</h2>
+            <p class="muted" id="resultsSub"></p>
+          </div>
+          <div class="results-actions" id="resultsActions"></div>
+        </div>
+        <div id="resultsBody" class="results-body"></div>
+      </section>
+
+      <!-- RECENT -->
+      <section class="view" id="view-recent">
+        <div class="results-header">
+          <div><h2>Недавние</h2><p class="muted">История прослушивания на этом компьютере</p></div>
+          <div class="results-actions"><button class="btn btn-ghost" id="clearRecent">Очистить</button></div>
+        </div>
+        <div id="recentBody" class="results-body"></div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="results-header"><div><h2>Настройки</h2><p class="muted">Плеер и память</p></div></div>
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>Качество</h3>
+            <label class="field">
+              <span>Поток</span>
+              <select id="setQuality">
+                <option value="high">Высокое (AAC 160 kb/s)</option>
+                <option value="low">Экономное (AAC 96 kb/s)</option>
+              </select>
+            </label>
+            <p class="muted">Экономное качество заметно снижает трафик и нагрузку на декодер.</p>
+          </div>
+          <div class="panel">
+            <h3>Память</h3>
+            <div class="sys-rows" id="memRows">…</div>
+            <p class="muted">Буфер воспроизведения ограничен, прослушанное сразу освобождается.</p>
+          </div>
+          <div class="panel">
+            <h3>Оформление</h3>
+            <label class="field">
+              <span>Тема</span>
+              <select id="setTheme">
+                <option value="dark">Тёмная</option>
+                <option value="light">Светлая</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- QUEUE -->
+  <aside class="queue-drawer" id="queueDrawer">
+    <div class="queue-head">
+      <h3>Очередь</h3>
+      <button class="icon-btn" id="queueClose">✕</button>
+    </div>
+    <div class="queue-progress" id="queueInfo"></div>
+    <div class="queue-list" id="queueList"><div class="empty-state">Пусто</div></div>
+    <div class="queue-foot">
+      <button class="btn btn-ghost btn-block" id="queueClear">Очистить очередь</button>
+    </div>
+  </aside>
+</div>
+
+<!-- PLAYER BAR -->
+<div class="playerbar" id="playerbar">
+  <div class="pb-left">
+    <div class="pb-cover" id="pbCover">♪</div>
+    <div class="pb-meta">
+      <div class="pb-title" id="pbTitle">Ничего не играет</div>
+      <div class="pb-artist" id="pbArtist">—</div>
+    </div>
+  </div>
+
+  <div class="pb-center">
+    <div class="pb-controls">
+      <button class="pb-btn" id="shuffleBtn" title="Перемешать">⤨</button>
+      <button class="pb-btn" id="prevBtn" title="Предыдущий">⏮</button>
+      <button class="pb-btn pb-play" id="playBtn" title="Играть">▶</button>
+      <button class="pb-btn" id="nextBtn" title="Следующий">⏭</button>
+      <button class="pb-btn" id="repeatBtn" title="Повтор">↻</button>
+    </div>
+    <div class="pb-seek">
+      <span class="pb-time" id="curTime">0:00</span>
+      <input type="range" id="seekBar" min="0" max="1000" value="0" step="1">
+      <span class="pb-time" id="durTime">0:00</span>
+    </div>
+  </div>
+
+  <div class="pb-right">
+    <button class="pb-btn" id="muteBtn" title="Звук">🔊</button>
+    <input type="range" id="volumeBar" min="0" max="100" value="85">
+  </div>
+</div>
+
+<div id="toasts" class="toasts"></div>
+<audio id="audio" preload="none"></audio>
+<script src="{{ url_for('static', filename='js/vendor/hls.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/player.js') }}?v={{ version }}"></script>
+</body>
+</html>
