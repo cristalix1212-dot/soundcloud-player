@@ -393,6 +393,7 @@ def shape_track(t: Dict[str, Any], position: Optional[int] = None) -> Dict[str, 
         "policy": t.get("policy") or "",
         "monetization_model": t.get("monetization_model") or "",
         "label_name": t.get("label_name") or "",
+        "tags": t.get("tag_list") or "",
         "isrc": (t.get("publisher_metadata") or {}).get("isrc") or t.get("isrc") or "",
     }
     pm = t.get("publisher_metadata") or {}

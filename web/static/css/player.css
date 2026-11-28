@@ -96,6 +96,16 @@ body.lowpower .eq i { animation: none !important; }
 body.lowpower * { transition: none !important; }
 body.lowpower .row:hover, body.lowpower .entity:hover { transform: none !important; }
 
+/* radio mode toggle + mode tag */
+.pb-btn.radio-btn { font-size: 17px; line-height: 1; }
+.pb-btn.radio-btn.active { color: var(--sc); }
+.mode-tag {
+  display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 6px;
+  font-size: 10px; font-weight: 700; letter-spacing: .8px;
+  background: var(--panel-2); color: var(--text-3); border: 1px solid var(--border);
+}
+.mode-tag.radio { color: #fff; background: var(--sc); border-color: var(--sc); }
+
 @media (max-width: 900px) {
   .playerbar { grid-template-columns: 1fr auto; gap: 10px; padding: 8px 12px; }
   .pb-right { display: none; }

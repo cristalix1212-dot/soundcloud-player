@@ -10,6 +10,7 @@ from flask import Flask, Response, jsonify, render_template, request, stream_wit
 
 from core import config
 from core.hls import HlsProxy
+from core.recommend import Radio
 from core.soundcloud import (
     PLAYLIST_KINDS,
     SoundCloudClient,
@@ -29,6 +30,7 @@ app.json.ensure_ascii = False
 
 client = SoundCloudClient()
 hls = HlsProxy(client)
+radio = Radio(client)
 
 RECENT_PATH = config.DATA_DIR / "recent.json"
 _recent_lock = threading.Lock()
@@ -217,6 +219,52 @@ def _save_recent(items: List[Dict[str, Any]]) -> None:
             pass
 
 
+@app.get("/api/radio")
+def api_radio():
+    """Algorithmic continuation: tracks similar to `seed` (radio autoplay).
+
+    ``exclude`` — ids already played in this session (comma separated).
+    ``extra``   — comma separated extra seed ids, so a longer session can draw
+                  from more than one similarity source.
+    """
+    try:
+        seed_id = int(request.args.get("seed") or 0)
+    except ValueError:
+        return _err("bad seed")
+    if not seed_id:
+        return _err("no seed")
+
+    def _ids(name: str) -> List[int]:
+        raw = request.args.get(name) or ""
+        out: List[int] = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit():
+                out.append(int(part))
+        return out
+
+    exclude = _ids("exclude")
+    extras = _ids("extra")
+    try:
+        limit = max(1, min(30, int(request.args.get("limit") or 12)))
+    except ValueError:
+        limit = 12
+
+    try:
+        seed = shape_track(client.get_track(seed_id))
+        extra_seeds = []
+        for extra_id in extras[:2]:
+            try:
+                extra_seeds.append(shape_track(client.get_track(extra_id)))
+            except SoundCloudError:
+                continue
+        batch = radio.next_batch(seed, exclude, recent=_load_recent(), limit=limit,
+                                 extra_seeds=extra_seeds)
+    except SoundCloudError as exc:
+        return _err(str(exc), 502)
+    return _ok(seed=seed, tracks=batch)
+
+
 @app.get("/api/recent")
 def api_recent():
     return _ok(items=_load_recent())
@@ -234,6 +282,8 @@ def api_recent_add():
         "artist": track.get("artist"),
         "duration": track.get("duration"),
         "artwork": track.get("artwork"),
+        "genre": track.get("genre") or "",
+        "tags": track.get("tags") or "",
         "at": time.time(),
     }
     items = [x for x in _load_recent() if x.get("id") != entry["id"]]

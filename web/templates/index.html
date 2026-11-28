@@ -143,7 +143,10 @@
         <span id="nowTitle">Ничего не играет</span>
         <span class="muted" id="nowInfo"></span>
       </div>
-      <button class="btn btn-ghost btn-sm" id="nowShuffle" style="margin-top:8px">⤨ Перемешать</button>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+        <span class="mode-tag" id="nowMode">СПИСОК</span>
+        <button class="btn btn-ghost btn-sm" id="nowShuffle">⤨ Перемешать</button>
+      </div>
     </div>
     <div class="queue-list" id="nowList"><div class="empty-state">Откройте плейлист или список</div></div>
   </aside>
@@ -166,6 +169,7 @@
       <button class="pb-btn pb-play" id="playBtn" title="Играть">▶</button>
       <button class="pb-btn" id="nextBtn" title="Следующий">⏭</button>
       <button class="pb-btn" id="repeatBtn" title="Повтор">↻</button>
+      <button class="pb-btn radio-btn active" id="radioBtn" title="Радио: подбор похожих треков">∞</button>
     </div>
     <div class="pb-seek">
       <span class="pb-time" id="curTime">0:00</span>

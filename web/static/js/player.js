@@ -45,7 +45,10 @@
 
   // ───────────────────────────── state ─────────────────────────────
   const S = {
-    ctx: { title: "", tracks: [], index: -1 },  // what is playing through
+    ctx: { title: "", tracks: [], index: -1 },  // the list currently shown
+    mode: "radio",                              // radio = algorithmic continuation
+    radio: { seed: null, buffer: [], played: new Set(), loading: false, title: "" },
+    played: [],                                 // real play history (for ⏮ in radio)
     current: null,
     shuffle: false,
     repeat: "off",       // off | all | one
@@ -164,7 +167,7 @@
       more.insertAdjacentHTML("beforebegin", slice.map((t, i) =>
         trackRow(t, { ...opts, number: opts.numbered ? rendered + i + 1 : "" })).join(""));
       rendered += slice.length;
-      bindRows(container, tracks, opts.title || "");
+      bindRows(container, tracks, opts.title || "", opts.mode);
       more.classList.toggle("hidden", rendered >= tracks.length);
     };
     container.appendChild(more);
@@ -172,7 +175,7 @@
     grow();
   }
 
-  function bindRows(container, tracks, title) {
+  function bindRows(container, tracks, title, mode) {
     $$(".row", container).forEach((row) => {
       if (row.dataset.bound) return;
       row.dataset.bound = "1";
@@ -180,7 +183,7 @@
         const track = JSON.parse(row.dataset.track);
         if (ev.target.closest("[data-act]")) ev.stopPropagation();
         const idx = tracks.findIndex((x) => x.id === track.id);
-        playContext(tracks, idx >= 0 ? idx : 0, title);
+        playContext(tracks, idx >= 0 ? idx : 0, title, { mode: mode === "list" ? "list" : undefined });
       });
     });
   }
@@ -212,16 +215,41 @@
     renderNowPlaying();
   }
 
-  function playContext(tracks, index, title = "") {
+  /**
+   * Start playback.
+   * opts.mode === "list" keeps the given order (playlists);
+   * otherwise the engine switches to "radio": the next tracks are picked by
+   * the recommendation service from the seed track, not from this list.
+   */
+  function playContext(tracks, index, title = "", opts = {}) {
     if (!tracks || !tracks.length) return;
     index = Math.max(0, Math.min(index, tracks.length - 1));
     S.ctx = { title: title || (tracks.length > 1 ? "Список" : "Трек"), tracks: tracks.slice(), index };
-    playTrack(S.ctx.tracks[index]);
+    const track = S.ctx.tracks[index];
+    if (opts.mode === "list") {
+      S.mode = "list";
+    } else {
+      S.mode = "radio";
+      S.radio = { seed: track, buffer: [], played: new Set(), loading: false,
+                  title: `Радио: ${track.artist || "похожие треки"}` };
+      S.played = [];
+    }
+    updateModeUi();
+    playTrack(track);
+    if (S.mode === "radio") prefetchRadio();
+  }
+
+  function updateModeUi() {
+    const on = S.mode === "radio";
+    $("#radioBtn").classList.toggle("active", on);
+    $("#radioBtn").title = on ? "Радио включено (подбор похожих)" : "Радио выключено (по порядку списка)";
   }
 
   function playTrack(track) {
     if (!track || !track.id) return;
     S.current = track;
+    S.played.push(track);
+    if (S.played.length > 50) S.played.shift();
     updateNowPlaying(track);
     setPlayingUi(false);
     $("#playBtn").classList.add("busy");
@@ -278,6 +306,7 @@
   }
 
   function next(auto = false) {
+    if (S.mode === "radio") { radioNext(auto); return; }
     const { tracks, index } = S.ctx;
     if (!tracks.length) return;
     let target;
@@ -288,8 +317,13 @@
     } else if (S.repeat === "all") {
       target = 0;
     } else {
-      if (!auto) toast("Это последний трек в списке");
-      setPlayingUi(false);
+      // The list ran out: keep the music going with similar tracks instead of
+      // stopping silently — this is what "radio" is for.
+      if (S.current) {
+        toast("Список закончился — включаю похожие треки");
+        startRadio(S.current);
+        radioNext(true);
+      }
       return;
     }
     S.ctx.index = target;
@@ -297,14 +331,73 @@
   }
 
   function previous() {
+    if (S.mode === "radio" && S.played.length > 1) {
+      S.played.pop();                       // drop the current
+      const back = S.played[S.played.length - 1];
+      S.played.pop();                       // it will be re-added on play
+      if (back) { playTrack(back); return; }
+    }
     const { tracks, index } = S.ctx;
     if (!tracks.length) return;
-    // Always step to the previous track: a hidden "restart first" rule makes
-    // the button feel like it does something else than the label says.
     let target = index - 1;
     if (target < 0) target = S.repeat === "all" ? tracks.length - 1 : 0;
     S.ctx.index = target;
     playTrack(tracks[target]);
+  }
+
+  // ───────────────────────────── radio (algorithmic) ─────────────────────────────
+  function startRadio(seed) {
+    S.mode = "radio";
+    S.radio = {
+      seed: seed || S.current,
+      buffer: [],
+      played: new Set(S.played.map((t) => t.id)),
+      loading: false,
+      title: `Радио: ${(seed && seed.artist) || "похожие треки"}`,
+    };
+    if (S.radio.seed) S.radio.played.add(S.radio.seed.id);
+    updateModeUi();
+    prefetchRadio();
+  }
+
+  async function prefetchRadio() {
+    const r = S.radio;
+    if (r.loading || r.buffer.length >= 4) return;
+    const seed = r.seed || S.current;
+    if (!seed || !seed.id) return;
+    r.loading = true;
+    try {
+      const exclude = [...r.played].join(",");
+      // extra seeds: the last few played tracks widen the similarity search
+      const extra = S.played.slice(-3, -1).map((t) => t.id).filter(Boolean).join(",");
+      const url = `/api/radio?seed=${seed.id}&exclude=${exclude}${extra ? "&extra=" + extra : ""}&limit=10`;
+      const res = await api(url);
+      const known = new Set([...r.played, ...r.buffer.map((t) => t.id)]);
+      for (const t of res.tracks || []) {
+        if (!known.has(t.id)) { r.buffer.push(t); known.add(t.id); }
+      }
+      renderNowPlaying();
+    } catch (e) {
+      toast("Не удалось подобрать похожие: " + e.message, "err");
+    } finally {
+      r.loading = false;
+    }
+  }
+
+  async function radioNext(auto = false) {
+    const r = S.radio;
+    if (!r.buffer.length) {
+      await prefetchRadio();
+      if (!r.buffer.length) {
+        if (!auto) toast("Похожих треков не нашлось");
+        setPlayingUi(false);
+        return;
+      }
+    }
+    const track = r.buffer.shift();
+    r.played.add(track.id);
+    playTrack(track);
+    if (r.buffer.length < 4) prefetchRadio();
   }
 
   function onEnded() {
@@ -365,11 +458,43 @@
   // ───────────────────── "now playing" list (replaces the queue) ─────────────────────
   function renderNowPlaying() {
     const list = $("#nowList");
+    const radio = S.mode === "radio";
     const { tracks, index, title } = S.ctx;
-    $("#nowBadge").textContent = tracks.length || "";
-    $("#nowBadge").classList.toggle("hidden", !tracks.length);
-    $("#nowTitle").textContent = title || "Ничего не играет";
-    $("#nowInfo").textContent = tracks.length ? `${index + 1} из ${tracks.length}` : "";
+    const badgeCount = radio ? S.radio.buffer.length : tracks.length;
+    $("#nowBadge").textContent = badgeCount || "";
+    $("#nowBadge").classList.toggle("hidden", !badgeCount);
+    $("#nowTitle").textContent = radio ? (S.radio.title || "Радио") : (title || "Ничего не играет");
+    $("#nowInfo").textContent = radio
+      ? (S.radio.loading ? "подбираю…" : `похожих: ${S.radio.buffer.length}`)
+      : (tracks.length ? `${index + 1} из ${tracks.length}` : "");
+    $("#nowMode").textContent = radio ? "АЛГОРИТМ" : "СПИСОК";
+    $("#nowMode").classList.toggle("radio", radio);
+
+    if (radio) {
+      const items = [S.current, ...S.radio.buffer].filter(Boolean);
+      if (!items.length) { list.innerHTML = `<div class="empty-state">Включите трек — подберу похожие</div>`; return; }
+      list.innerHTML = items.map((t, i) => `
+        <div class="queue-item ${i === 0 ? "cur" : ""}" data-i="${i}">
+          ${t.artwork ? `<img src="${esc(t.artwork)}" loading="lazy" alt="">` : `<div>♪</div>`}
+          <div style="min-width:0">
+            <div class="t">${esc(t.title)}</div>
+            <div class="s">${esc(t.artist)} · ${fmt(t.duration)}</div>
+          </div>
+          <div class="q-actions">${i === 0 ? `<span class="q-status downloading">играет</span>`
+                                          : `<span class="q-status">далее</span>`}</div>
+        </div>`).join("");
+      $$(".queue-item", list).forEach((node) => node.addEventListener("click", async () => {
+        const i = Number(node.dataset.i);
+        if (i === 0) return;
+        const track = S.radio.buffer[i - 1];
+        if (!track) return;
+        S.radio.buffer = S.radio.buffer.slice(i);
+        S.radio.played.add(track.id);
+        playTrack(track);
+      }));
+      return;
+    }
+
     if (!tracks.length) { list.innerHTML = `<div class="empty-state">Откройте плейлист или список</div>`; return; }
     const from = Math.max(0, Math.min(index - 30, tracks.length - 80));
     const slice = tracks.slice(Math.max(0, from), Math.max(0, from) + 90);
@@ -395,6 +520,20 @@
   $("#nowToggle").addEventListener("click", () => $("#nowDrawer").classList.toggle("open"));
   $("#nowClose").addEventListener("click", () => $("#nowDrawer").classList.remove("open"));
   $("#nowShuffle").addEventListener("click", () => $("#shuffleBtn").click());
+
+  $("#radioBtn").addEventListener("click", () => {
+    if (S.mode === "radio") {
+      S.mode = "list";
+      const idx = S.ctx.tracks.findIndex((t) => S.current && t.id === S.current.id);
+      if (idx >= 0) S.ctx.index = idx;
+      toast("Режим: по порядку списка");
+    } else {
+      startRadio(S.current);
+      toast("Режим: радио — подбор похожих треков");
+    }
+    updateModeUi();
+    renderNowPlaying();
+  });
 
   // ───────────────────────────── search / views ─────────────────────────────
   const KIND_LABELS = { all: "Везде", tracks: "Треки", playlists: "Плейлисты", users: "Профили" };
@@ -481,13 +620,13 @@
       </div>
       <div class="results-body" id="plTracks"></div>`;
     const tracks = pl.tracks || [];
-    renderList(tracks, $("#plTracks"), { numbered: true, title: pl.title });
-    $("#plPlay").addEventListener("click", () => playContext(tracks, 0, pl.title));
+    renderList(tracks, $("#plTracks"), { numbered: true, title: pl.title, mode: "list" });
+    $("#plPlay").addEventListener("click", () => playContext(tracks, 0, pl.title, { mode: "list" }));
     $("#plShuffle").addEventListener("click", () => {
       S.shuffle = true;
       $("#shuffleBtn").classList.add("active");
       const start = Math.floor(Math.random() * tracks.length);
-      playContext(tracks, start, pl.title);
+      playContext(tracks, start, pl.title, { mode: "list" });
     });
   }
 
@@ -647,6 +786,8 @@
     loadRecent();
     pollMemory();
     memTimer = setInterval(pollMemory, 12000);
+    updateModeUi();
+    renderNowPlaying();
     $("#searchInput").focus();
   })();
 })();
