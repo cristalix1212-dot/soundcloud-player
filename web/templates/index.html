@@ -50,7 +50,7 @@
       </form>
       <div class="topbar-actions">
         <button class="icon-btn" id="themeBtn" title="Сменить тему">◐</button>
-        <button class="icon-btn" id="queueToggle" title="Очередь">☰ <span id="queueBadge" class="badge hidden">0</span></button>
+        <button class="icon-btn" id="nowToggle" title="Сейчас играет">☰ <span id="nowBadge" class="badge hidden">0</span></button>
       </div>
     </header>
 
@@ -132,17 +132,20 @@
     </div>
   </main>
 
-  <!-- QUEUE -->
-  <aside class="queue-drawer" id="queueDrawer">
+  <!-- NOW PLAYING (current list, replaces the old queue) -->
+  <aside class="queue-drawer" id="nowDrawer">
     <div class="queue-head">
-      <h3>Очередь</h3>
-      <button class="icon-btn" id="queueClose">✕</button>
+      <h3>Сейчас играет</h3>
+      <button class="icon-btn" id="nowClose">✕</button>
     </div>
-    <div class="queue-progress" id="queueInfo"></div>
-    <div class="queue-list" id="queueList"><div class="empty-state">Пусто</div></div>
-    <div class="queue-foot">
-      <button class="btn btn-ghost btn-block" id="queueClear">Очистить очередь</button>
+    <div class="queue-progress">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span id="nowTitle">Ничего не играет</span>
+        <span class="muted" id="nowInfo"></span>
+      </div>
+      <button class="btn btn-ghost btn-sm" id="nowShuffle" style="margin-top:8px">⤨ Перемешать</button>
     </div>
+    <div class="queue-list" id="nowList"><div class="empty-state">Откройте плейлист или список</div></div>
   </aside>
 </div>
 

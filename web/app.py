@@ -242,6 +242,12 @@ def api_recent_add():
     return _ok(items=items[:40])
 
 
+@app.post("/api/recent/clear")
+def api_recent_clear():
+    _save_recent([])
+    return _ok(items=[])
+
+
 @app.get("/api/system")
 def api_system():
     import os

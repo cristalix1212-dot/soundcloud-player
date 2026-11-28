@@ -66,7 +66,7 @@ def _is_clean_path(path: Path | str) -> bool:
 def _clean_env() -> dict:
     env = dict(os.environ)
     for key in ("_MEIPASS", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR",
-                "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL"):
+                "_PYI_ARCHIVE_FILE", "_PYI_APPLICATION_HOME"):
         env.pop(key, None)
     bundle = {str(ROOT).rstrip("\\").lower(), str(ROOT / "_internal").rstrip("\\").lower()}
     parts = env.get("PATH", "").split(os.pathsep)
@@ -75,6 +75,22 @@ def _clean_env() -> dict:
             and "_internal" not in p.lower()]
     if kept:
         env["PATH"] = os.pathsep.join(kept)
+    return env
+
+
+def _child_env() -> dict:
+    """Environment for our own re-exec in a one-file build.
+
+    Setting ``_PYI_PARENT_PROCESS_LEVEL`` makes PyInstaller *reuse* the parent's
+    extracted folder instead of unpacking the whole 17 MB archive a second time
+    (which doubled both startup time and memory).
+    """
+    env = _clean_env()
+    try:
+        level = int(os.environ.get("_PYI_PARENT_PROCESS_LEVEL") or 0)
+    except ValueError:
+        level = 0
+    env["_PYI_PARENT_PROCESS_LEVEL"] = str(level + 1)
     return env
 
 
@@ -137,6 +153,60 @@ def _find_free_port() -> int:
 
 
 # ----------------------------------------------------------------- GUI window
+def _global_hotkeys(window) -> None:
+    """Register system-wide playback hotkeys (media keys + Ctrl+Alt combos).
+
+    A music player is usually not the focused window, so the media keys on the
+    keyboard and a few global shortcuts must work from anywhere — otherwise the
+    user has to alt-tab just to change the song.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x4000
+    VK_MEDIA_NEXT, VK_MEDIA_PREV, VK_MEDIA_PLAY_PAUSE = 0xB0, 0xB1, 0xB3
+    VK_RIGHT, VK_LEFT, VK_SPACE = 0x27, 0x25, 0x20
+    WM_HOTKEY = 0x0312
+
+    bindings = {
+        1: (0, VK_MEDIA_NEXT, "player.next()"),
+        2: (0, VK_MEDIA_PREV, "player.prev()"),
+        3: (0, VK_MEDIA_PLAY_PAUSE, "player.toggle()"),
+        11: (MOD_CONTROL | MOD_ALT, VK_RIGHT, "player.next()"),
+        12: (MOD_CONTROL | MOD_ALT, VK_LEFT, "player.prev()"),
+        13: (MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_SPACE, "player.toggle()"),
+    }
+    registered = []
+    for hotkey_id, (mods, vk, _js) in bindings.items():
+        try:
+            if user32.RegisterHotKey(None, hotkey_id, mods | MOD_NOREPEAT, vk):
+                registered.append(hotkey_id)
+        except Exception:
+            continue
+    _log(f"hotkeys: registered {len(registered)}/{len(bindings)}")
+
+    msg = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        if msg.message == WM_HOTKEY:
+            entry = bindings.get(int(msg.wParam))
+            if not entry:
+                continue
+            try:
+                window.evaluate_js(entry[2])
+            except Exception:
+                pass
+    for hotkey_id in registered:
+        try:
+            user32.UnregisterHotKey(None, hotkey_id)
+        except Exception:
+            pass
+
+
+def _is_onedir() -> bool:
+    return (Path(sys.executable).parent / "_internal").is_dir()
+
+
 def _gui_window(url: str) -> int:
     """Child process: owns the WebView2 window and its lifetime.
 
@@ -217,6 +287,10 @@ def _gui_window(url: str) -> int:
                 _log(f"gui: remote debugging unavailable ({exc})")
         webview.create_window("SoundCloud Player", url, **kwargs)
         _log("gui: window created")
+        window = webview.windows[0] if webview.windows else None
+        if window is not None:
+            threading.Thread(target=_global_hotkeys, args=(window,),
+                             name="hotkeys", daemon=True).start()
         webview.start(**start_kwargs)
         _log("gui: window closed")
         return 0
@@ -230,7 +304,7 @@ def _spawn_window(url: str) -> subprocess.Popen | None:
     if not FROZEN:
         cmd = [sys.executable, str(Path(__file__).resolve()), "--gui-window", url]
     try:
-        proc = subprocess.Popen(cmd, env=_clean_env(), close_fds=True,
+        proc = subprocess.Popen(cmd, env=_child_env(), close_fds=True,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     except OSError as exc:
         _log(f"gui: spawn failed ({exc})")
@@ -290,14 +364,27 @@ def main() -> int:
         _serve_forever()
 
     if _is_clean_path(Path(sys.executable)):
-        proc = _spawn_window(url)
-        if proc is not None:
+        if _is_onedir():
+            # folder build: keep the UI in its own process
+            proc = _spawn_window(url)
+            if proc is not None:
+                try:
+                    proc.wait()
+                except KeyboardInterrupt:
+                    proc.terminate()
+                return 0
+            _log("native window unavailable, using the browser")
+        else:
+            # one-file build: starting a second copy would unpack the whole
+            # archive again (double memory, slower start), so the window runs
+            # in this very process.
             try:
-                proc.wait()
-            except KeyboardInterrupt:
-                proc.terminate()
-            return 0
-        _log("native window unavailable, using the browser")
+                import webview  # noqa: F401
+
+                _log("single-process window")
+                return _gui_window(url)
+            except Exception as exc:
+                _log(f"native window unavailable ({exc}), using the browser")
     else:
         _log("install path is not ASCII, using the browser")
 

@@ -1,4 +1,11 @@
-/* ─────────────── SoundCloud Player — front-end ─────────────── */
+/* ─────────────── SoundCloud Player — front-end ───────────────
+ *
+ * Playback model: there is no separate "queue". Whatever list you are looking
+ * at (search results, playlist, profile, history) becomes the playback
+ * context, and "next"/"previous" walk through that list. Clicking a row starts
+ * the context at that row, so ▶ / ⏭ always continue with the following track
+ * instead of restarting.
+ */
 (() => {
   "use strict";
 
@@ -38,21 +45,19 @@
 
   // ───────────────────────────── state ─────────────────────────────
   const S = {
-    queue: [],
-    index: -1,
+    ctx: { title: "", tracks: [], index: -1 },  // what is playing through
     current: null,
     shuffle: false,
-    repeat: "off",
+    repeat: "off",       // off | all | one
     prefs: { volume: 0.85, quality: "high", theme: "dark" },
     hls: null,
-    rendered: 0,
     view: "home",
   };
 
   const audio = $("#audio");
 
-  // Low-memory HLS configuration: small forward buffer, no back buffer at all,
-  // no worker thread — playback still smooth, RAM stays flat.
+  // Low-memory HLS configuration: small forward buffer, no back buffer, no
+  // worker thread — playback stays smooth while RAM stays flat.
   const HLS_CFG = {
     enableWorker: false,
     lowLatencyMode: false,
@@ -61,9 +66,7 @@
     maxMaxBufferLength: 30,
     maxBufferSize: 12 * 1000 * 1000,
     maxBufferHole: 0.5,
-    startLevel: -1,
     capLevelToPlayerSize: true,
-    progressive: false,
   };
 
   // ───────────────────────────── helpers ─────────────────────────────
@@ -82,7 +85,6 @@
   }
   applyTheme(localStorage.getItem("scp-theme") || "dark");
 
-  // hero equalizer (static when hidden to save CPU)
   (() => {
     const wrap = $("#heroWave");
     if (!wrap) return;
@@ -95,13 +97,15 @@
   })();
 
   // ───────────────────────────── rendering ─────────────────────────────
+  const CHUNK = 120;
+
   function trackRow(t, opts = {}) {
     const playing = S.current && S.current.id === t.id;
     const pos = opts.number ?? "";
     return `
       <div class="row ${playing ? "playing" : ""}" data-track='${esc(JSON.stringify({
         id: t.id, title: t.title, artist: t.artist, duration: t.duration,
-        artwork: t.artwork, permalink_url: t.permalink_url,
+        artwork: t.artwork,
       }))}'>
         <div class="num">${playing ? `<span class="eq"><i></i><i></i><i></i></span>` : pos}</div>
         ${t.artwork ? `<img class="art" src="${esc(t.artwork)}" loading="lazy" decoding="async" alt="">`
@@ -112,9 +116,7 @@
             t.playback_count ? " · " + fmtCount(t.playback_count) + " прослушиваний" : ""}</div>
         </div>
         <div class="dur">${fmt(t.duration)}</div>
-        <div class="acts" data-stop="1">
-          <button class="play" data-act="play" title="Слушать">▶</button>
-        </div>
+        <div class="acts" data-stop="1"><button class="play" data-act="play" title="Слушать">▶</button></div>
       </div>`;
   }
 
@@ -127,8 +129,7 @@
       : isPlaylist ? `${fmtCount(item.track_count)} треков · ${esc(item.artist || "")}`
       : `${esc(item.artist)} · ${fmt(item.duration)}`;
     return `
-      <div class="entity" data-kind="${item.kind}" data-url="${esc(item.permalink_url || "")}"
-           data-id="${item.id}">
+      <div class="entity" data-kind="${item.kind}" data-url="${esc(item.permalink_url || "")}" data-id="${item.id}">
         <div class="cover">
           ${cover ? `<img src="${esc(cover)}" loading="lazy" decoding="async" alt="">`
                   : `<div class="grow">${isUser ? "◉" : isPlaylist ? "☰" : "♪"}</div>`}
@@ -146,50 +147,47 @@
       </div>`;
   }
 
-  const CHUNK = 120;
-  function renderTracks(tracks, container, opts = {}) {
+  /**
+   * Render a list and remember it as a playback context, so clicking any row
+   * makes "next" continue through this very list.
+   */
+  function renderList(tracks, container, opts = {}) {
     if (!tracks.length) { container.innerHTML = `<div class="empty-state">Ничего не найдено</div>`; return; }
-    S.rendered = 0;
+    let rendered = 0;
     container.innerHTML = "";
     const more = document.createElement("button");
     more.className = "btn btn-ghost btn-block";
     more.style.marginTop = "10px";
     more.textContent = "Показать ещё";
     const grow = () => {
-      const slice = tracks.slice(S.rendered, S.rendered + CHUNK);
-      const html = slice.map((t, i) => trackRow(t, { ...opts, number: opts.numbered ? S.rendered + i + 1 : "" })).join("");
-      more.insertAdjacentHTML("beforebegin", html);
-      S.rendered += slice.length;
-      bindRows(container);
-      more.classList.toggle("hidden", S.rendered >= tracks.length);
+      const slice = tracks.slice(rendered, rendered + CHUNK);
+      more.insertAdjacentHTML("beforebegin", slice.map((t, i) =>
+        trackRow(t, { ...opts, number: opts.numbered ? rendered + i + 1 : "" })).join(""));
+      rendered += slice.length;
+      bindRows(container, tracks, opts.title || "");
+      more.classList.toggle("hidden", rendered >= tracks.length);
     };
     container.appendChild(more);
     more.addEventListener("click", grow);
     grow();
   }
 
-  function bindRows(container) {
+  function bindRows(container, tracks, title) {
     $$(".row", container).forEach((row) => {
       if (row.dataset.bound) return;
       row.dataset.bound = "1";
       row.addEventListener("click", (ev) => {
         const track = JSON.parse(row.dataset.track);
         if (ev.target.closest("[data-act]")) ev.stopPropagation();
-        if (!S.queue.some((x) => x.id === track.id)) {
-          S.queue.push(track);
-          renderQueue();
-        }
-        playTrack(track);
+        const idx = tracks.findIndex((x) => x.id === track.id);
+        playContext(tracks, idx >= 0 ? idx : 0, title);
       });
     });
   }
 
   // ───────────────────────────── playback ─────────────────────────────
   function destroyHls() {
-    if (S.hls) {
-      try { S.hls.destroy(); } catch {}
-      S.hls = null;
-    }
+    if (S.hls) { try { S.hls.destroy(); } catch {} S.hls = null; }
   }
 
   function setPlayingUi(playing) {
@@ -200,28 +198,28 @@
   function updateNowPlaying(t) {
     $("#pbTitle").textContent = t ? t.title : "Ничего не играет";
     $("#pbArtist").textContent = t ? t.artist : "—";
-    const cover = $("#pbCover");
-    if (t && t.artwork) {
-      cover.innerHTML = `<img src="${esc(t.artwork)}" alt="">`;
-    } else {
-      cover.innerHTML = "♪";
-    }
+    $("#pbCover").innerHTML = t && t.artwork ? `<img src="${esc(t.artwork)}" alt="">` : "♪";
     document.title = t ? `${t.title} — ${t.artist}` : "SoundCloud Player";
     $$(".row").forEach((r) => {
       const item = JSON.parse(r.dataset.track || "{}");
-      r.classList.toggle("playing", !!t && item.id === t.id);
+      const on = !!t && item.id === t.id;
+      r.classList.toggle("playing", on);
       const num = r.querySelector(".num");
-      if (num) {
-        if (t && item.id === t.id) num.innerHTML = `<span class="eq"><i></i><i></i><i></i></span>`;
-        else if (!num.textContent.trim() || num.querySelector(".eq")) {
-          const idx = S.queue.findIndex((x) => x.id === item.id);
-          num.textContent = idx >= 0 ? idx + 1 : "";
-        }
+      if (num && (on || num.querySelector(".eq"))) {
+        num.innerHTML = on ? `<span class="eq"><i></i><i></i><i></i></span>` : (num.dataset.pos || "");
       }
     });
+    renderNowPlaying();
   }
 
-  function playTrack(track, opts = {}) {
+  function playContext(tracks, index, title = "") {
+    if (!tracks || !tracks.length) return;
+    index = Math.max(0, Math.min(index, tracks.length - 1));
+    S.ctx = { title: title || (tracks.length > 1 ? "Список" : "Трек"), tracks: tracks.slice(), index };
+    playTrack(S.ctx.tracks[index]);
+  }
+
+  function playTrack(track) {
     if (!track || !track.id) return;
     S.current = track;
     updateNowPlaying(track);
@@ -237,12 +235,10 @@
     audio.load();
 
     const src = `/hls/${track.id}.m3u8`;
-    const start = () => {
-      audio.play().catch((e) => {
-        setPlayingUi(false);
-        toast("Не удалось воспроизвести: " + e.message, "err");
-      });
-    };
+    const start = () => audio.play().catch((e) => {
+      setPlayingUi(false);
+      toast("Не удалось воспроизвести: " + e.message, "err");
+    });
 
     if (window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls(HLS_CFG);
@@ -250,7 +246,7 @@
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         $("#playBtn").classList.remove("busy");
         $("#seekBar").disabled = false;
-        if (!opts.noAutoPlay) start();
+        start();
       });
       hls.on(window.Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
@@ -264,54 +260,66 @@
       hls.loadSource(src);
       hls.attachMedia(audio);
     } else {
-      // Safari/iOS can play HLS natively
       audio.src = src;
       $("#playBtn").classList.remove("busy");
       $("#seekBar").disabled = false;
-      if (!opts.noAutoPlay) start();
+      start();
     }
     api("/api/recent", { method: "POST", body: { track } }).catch(() => {});
   }
 
   function togglePlay() {
     if (!S.current) {
-      if (S.queue.length) { S.index = 0; playTrack(S.queue[0]); }
+      if (S.ctx.tracks.length) { next(true); }
       return;
     }
     if (audio.paused) audio.play().catch(() => {});
     else audio.pause();
   }
 
-  function step(delta) {
-    if (!S.queue.length) return;
-    let idx = S.index;
-    if (idx < 0) idx = 0;
-    if (S.shuffle && S.queue.length > 1) {
-      let next = idx;
-      while (next === idx) next = Math.floor(Math.random() * S.queue.length);
-      S.index = next;
+  function next(auto = false) {
+    const { tracks, index } = S.ctx;
+    if (!tracks.length) return;
+    let target;
+    if (S.shuffle && tracks.length > 1) {
+      do { target = Math.floor(Math.random() * tracks.length); } while (target === index);
+    } else if (index + 1 < tracks.length) {
+      target = index + 1;
+    } else if (S.repeat === "all") {
+      target = 0;
     } else {
-      S.index = (idx + delta + S.queue.length) % S.queue.length;
+      if (!auto) toast("Это последний трек в списке");
+      setPlayingUi(false);
+      return;
     }
-    playTrack(S.queue[S.index]);
+    S.ctx.index = target;
+    playTrack(tracks[target]);
+  }
+
+  function previous() {
+    const { tracks, index } = S.ctx;
+    if (!tracks.length) return;
+    // Always step to the previous track: a hidden "restart first" rule makes
+    // the button feel like it does something else than the label says.
+    let target = index - 1;
+    if (target < 0) target = S.repeat === "all" ? tracks.length - 1 : 0;
+    S.ctx.index = target;
+    playTrack(tracks[target]);
   }
 
   function onEnded() {
     if (S.repeat === "one") { audio.currentTime = 0; audio.play().catch(() => {}); return; }
-    const last = S.index >= S.queue.length - 1;
-    if (last && S.repeat === "off" && !S.shuffle) { setPlayingUi(false); return; }
-    step(1);
+    next(true);
   }
 
   audio.addEventListener("play", () => setPlayingUi(true));
   audio.addEventListener("pause", () => setPlayingUi(false));
   audio.addEventListener("ended", onEnded);
+  let seeking = false;
   audio.addEventListener("timeupdate", () => {
     if (!audio.duration || !isFinite(audio.duration)) return;
-    const frac = audio.currentTime / audio.duration;
-    if (!seeking) $("#seekBar").value = String(Math.round(frac * 1000));
+    if (!seeking) $("#seekBar").value = String(Math.round((audio.currentTime / audio.duration) * 1000));
     $("#curTime").textContent = fmt(audio.currentTime);
-    $("#durTime").textContent = fmt(audio.duration);
   });
   audio.addEventListener("loadedmetadata", () => {
     $("#durTime").textContent = fmt(audio.duration);
@@ -319,7 +327,6 @@
     $("#playBtn").classList.remove("busy");
   });
 
-  let seeking = false;
   $("#seekBar").addEventListener("input", () => { seeking = true; });
   $("#seekBar").addEventListener("change", () => {
     if (audio.duration) audio.currentTime = (Number($("#seekBar").value) / 1000) * audio.duration;
@@ -327,24 +334,22 @@
   });
 
   $("#playBtn").addEventListener("click", togglePlay);
-  $("#nextBtn").addEventListener("click", () => step(1));
-  $("#prevBtn").addEventListener("click", () => {
-    if (audio.currentTime > 4) { audio.currentTime = 0; return; }
-    step(-1);
-  });
+  $("#nextBtn").addEventListener("click", () => next());
+  $("#prevBtn").addEventListener("click", previous);
 
   $("#shuffleBtn").addEventListener("click", () => {
     S.shuffle = !S.shuffle;
     $("#shuffleBtn").classList.toggle("active", S.shuffle);
+    api("/api/prefs", { method: "POST", body: { shuffle: S.shuffle } }).catch(() => {});
   });
   $("#repeatBtn").addEventListener("click", () => {
     S.repeat = S.repeat === "off" ? "all" : S.repeat === "all" ? "one" : "off";
     $("#repeatBtn").classList.toggle("active", S.repeat !== "off");
     $("#repeatBtn").textContent = S.repeat === "one" ? "↻1" : "↻";
     audio.loop = S.repeat === "one";
+    api("/api/prefs", { method: "POST", body: { repeat: S.repeat } }).catch(() => {});
   });
 
-  // volume
   const vol = $("#volumeBar");
   vol.addEventListener("input", () => {
     const v = Number(vol.value) / 100;
@@ -357,45 +362,39 @@
     $("#muteBtn").textContent = audio.muted ? "🔇" : "🔊";
   });
 
-  // ───────────────────────────── queue ─────────────────────────────
-  function renderQueue() {
-    const list = $("#queueList");
-    $("#queueBadge").textContent = S.queue.length;
-    $("#queueBadge").classList.toggle("hidden", S.queue.length === 0);
-    $("#queueInfo").textContent = S.queue.length ? `${S.queue.length} треков` : "";
-    if (!S.queue.length) { list.innerHTML = `<div class="empty-state">Пусто</div>`; return; }
-    list.innerHTML = S.queue.map((t, i) => `
-      <div class="queue-item ${S.current && S.current.id === t.id ? "cur" : ""}" data-i="${i}">
-        ${t.artwork ? `<img src="${esc(t.artwork)}" loading="lazy" alt="">` : `<div>♪</div>`}
-        <div style="min-width:0">
-          <div class="t">${esc(t.title)}</div>
-          <div class="s">${esc(t.artist)} · ${fmt(t.duration)}</div>
-        </div>
-        <div class="q-actions"><button class="q-x" data-rm="${i}" title="Убрать">✕</button></div>
-      </div>`).join("");
-    $$(".queue-item", list).forEach((node) => node.addEventListener("click", (ev) => {
-      if (ev.target.closest("[data-rm]")) {
-        const i = Number(ev.target.closest("[data-rm]").dataset.rm);
-        S.queue.splice(i, 1);
-        if (i < S.index) S.index--;
-        renderQueue();
-        return;
-      }
-      S.index = Number(node.dataset.i);
-      playTrack(S.queue[S.index]);
+  // ───────────────────── "now playing" list (replaces the queue) ─────────────────────
+  function renderNowPlaying() {
+    const list = $("#nowList");
+    const { tracks, index, title } = S.ctx;
+    $("#nowBadge").textContent = tracks.length || "";
+    $("#nowBadge").classList.toggle("hidden", !tracks.length);
+    $("#nowTitle").textContent = title || "Ничего не играет";
+    $("#nowInfo").textContent = tracks.length ? `${index + 1} из ${tracks.length}` : "";
+    if (!tracks.length) { list.innerHTML = `<div class="empty-state">Откройте плейлист или список</div>`; return; }
+    const from = Math.max(0, Math.min(index - 30, tracks.length - 80));
+    const slice = tracks.slice(Math.max(0, from), Math.max(0, from) + 90);
+    list.innerHTML = slice.map((t, i) => {
+      const realIdx = Math.max(0, from) + i;
+      return `
+        <div class="queue-item ${S.current && S.current.id === t.id ? "cur" : ""}" data-i="${realIdx}">
+          ${t.artwork ? `<img src="${esc(t.artwork)}" loading="lazy" alt="">` : `<div>♪</div>`}
+          <div style="min-width:0">
+            <div class="t">${esc(t.title)}</div>
+            <div class="s">${esc(t.artist)} · ${fmt(t.duration)}</div>
+          </div>
+          <div class="q-actions">${S.current && S.current.id === t.id ? `<span class="q-status downloading">играет</span>` : ""}</div>
+        </div>`;
+    }).join("");
+    $$(".queue-item", list).forEach((node) => node.addEventListener("click", () => {
+      const i = Number(node.dataset.i);
+      S.ctx.index = i;
+      playTrack(S.ctx.tracks[i]);
     }));
   }
-  $("#queueToggle").addEventListener("click", () => $("#queueDrawer").classList.toggle("open"));
-  $("#queueClose").addEventListener("click", () => $("#queueDrawer").classList.remove("open"));
-  $("#queueClear").addEventListener("click", () => { S.queue = []; S.index = -1; renderQueue(); });
 
-  function playAll(tracks, fromIndex = 0) {
-    if (!tracks.length) return;
-    S.queue = tracks.slice();
-    S.index = fromIndex;
-    renderQueue();
-    playTrack(S.queue[S.index]);
-  }
+  $("#nowToggle").addEventListener("click", () => $("#nowDrawer").classList.toggle("open"));
+  $("#nowClose").addEventListener("click", () => $("#nowDrawer").classList.remove("open"));
+  $("#nowShuffle").addEventListener("click", () => $("#shuffleBtn").click());
 
   // ───────────────────────────── search / views ─────────────────────────────
   const KIND_LABELS = { all: "Везде", tracks: "Треки", playlists: "Плейлисты", users: "Профили" };
@@ -418,10 +417,9 @@
       const body = $("#resultsBody");
       if (!items.length) { body.innerHTML = `<div class="empty-state">Ничего не найдено</div>`; return; }
       if (kind === "tracks") {
-        renderTracks(items, body);
-        $("#resultsActions").innerHTML =
-          `<button class="btn btn-primary" id="playAllBtn">▶ Слушать все</button>`;
-        $("#playAllBtn").addEventListener("click", () => playAll(items));
+        renderList(items, body, { title: `Поиск: ${q}` });
+        $("#resultsActions").innerHTML = `<button class="btn btn-primary" id="playAllBtn">▶ Слушать все</button>`;
+        $("#playAllBtn").addEventListener("click", () => playContext(items, 0, `Поиск: ${q}`));
         return;
       }
       body.innerHTML = `<div class="entity-grid">${items.map(entityCard).join("")}</div>`;
@@ -435,23 +433,13 @@
     $$(".entity", $("#resultsBody")).forEach((card) => {
       const item = items.find((x) => String(x.id) === card.dataset.id && x.kind === card.dataset.kind);
       if (!item) return;
-      card.addEventListener("click", (ev) => {
+      card.addEventListener("click", async (ev) => {
         const act = ev.target.closest("[data-act]")?.dataset.act;
-        if (act === "play" && item.kind === "track") {
-          const t = { id: item.id, title: item.title, artist: item.artist,
-                      duration: item.duration, artwork: item.artwork };
-          if (!S.queue.some((x) => x.id === t.id)) { S.queue.push(t); renderQueue(); }
-          playTrack(t);
-          return;
-        }
-        if (item.kind === "user") return openUser(item.permalink_url);
-        if (item.kind === "playlist") return openPlaylist(item.permalink_url);
-        if (item.kind === "track") {
-          const t = { id: item.id, title: item.title, artist: item.artist,
-                      duration: item.duration, artwork: item.artwork };
-          if (!S.queue.some((x) => x.id === t.id)) { S.queue.push(t); renderQueue(); }
-          playTrack(t);
-        }
+        if (item.kind === "user") return resolveUrl(item.permalink_url);
+        if (item.kind === "playlist") return resolveUrl(item.permalink_url);
+        // track: play it inside the current results list so "next" continues
+        const idx = items.findIndex((x) => x.id === item.id);
+        if (act === "play" || !act) playContext(items, idx >= 0 ? idx : 0, "Результаты поиска");
       });
     });
   }
@@ -475,17 +463,6 @@
     }
   }
 
-  async function openPlaylist(url) {
-    setView("search");
-    $("#resultsBody").innerHTML = `<div class="spinner"></div>`;
-    try {
-      const r = await api(`/api/resolve?url=${encodeURIComponent(url)}`);
-      showPlaylist(r.item);
-    } catch (e) {
-      $("#resultsBody").innerHTML = `<div class="empty-state">${esc(e.message)}</div>`;
-    }
-  }
-
   function showPlaylist(pl) {
     $("#resultsHeader").classList.add("hidden");
     const total = (pl.tracks || []).reduce((a, t) => a + (t.duration || 0), 0);
@@ -503,11 +480,14 @@
         </div>
       </div>
       <div class="results-body" id="plTracks"></div>`;
-    renderTracks(pl.tracks || [], $("#plTracks"), { numbered: true });
-    $("#plPlay").addEventListener("click", () => playAll(pl.tracks || []));
+    const tracks = pl.tracks || [];
+    renderList(tracks, $("#plTracks"), { numbered: true, title: pl.title });
+    $("#plPlay").addEventListener("click", () => playContext(tracks, 0, pl.title));
     $("#plShuffle").addEventListener("click", () => {
-      const arr = (pl.tracks || []).slice().sort(() => Math.random() - 0.5);
-      playAll(arr);
+      S.shuffle = true;
+      $("#shuffleBtn").classList.add("active");
+      const start = Math.floor(Math.random() * tracks.length);
+      playContext(tracks, start, pl.title);
     });
   }
 
@@ -527,12 +507,14 @@
         </div>
       </div>
       <div class="results-body" id="uTracks"></div>`;
-    renderTracks(user.tracks || [], $("#uTracks"), { numbered: true });
-    $("#uPlay").addEventListener("click", () => playAll(user.tracks || []));
+    let tracks = user.tracks || [];
+    renderList(tracks, $("#uTracks"), { numbered: true, title: user.username });
+    $("#uPlay").addEventListener("click", () => playContext(tracks, 0, user.username));
     $("#uLikes").addEventListener("click", async () => {
       try {
         const r = await api(`/api/user/${user.id}?what=likes&limit=300`);
-        renderTracks(r.item.tracks || [], $("#uTracks"), { numbered: true });
+        tracks = r.item.tracks || [];
+        renderList(tracks, $("#uTracks"), { numbered: true, title: `Лайки: ${user.username}` });
       } catch (e) { toast(e.message, "err"); }
     });
   }
@@ -552,36 +534,29 @@
           <div class="by">${esc(t.artist)}</div>
         </div>
       </div>`;
-    $("#playOne").addEventListener("click", () => {
-      const tr = { id: t.id, title: t.title, artist: t.artist, duration: t.duration, artwork: t.artwork };
-      if (!S.queue.some((x) => x.id === tr.id)) { S.queue.push(tr); renderQueue(); }
-      playTrack(tr);
-    });
+    $("#playOne").addEventListener("click", () => playContext([t], 0, "Трек"));
   }
-
-  async function openUser(url) { await resolveUrl(url); }
 
   // ───────────────────────────── recents ─────────────────────────────
   async function loadRecent() {
     try {
       const r = await api("/api/recent");
       const items = r.items || [];
-      const render = (container) => {
-        if (!items.length) { container.className = "results-body empty-state"; container.textContent = "Пока пусто"; return; }
-        container.className = "results-body";
-        renderTracks(items, container, { numbered: false });
+      const paint = (el, opts) => {
+        if (!items.length) { el.className = "results-body empty-state"; el.textContent = "Пока пусто"; return; }
+        el.className = "results-body";
+        renderList(items, el, opts);
       };
-      render($("#recentList"));
-      if (S.view === "recent") render($("#recentBody"));
+      paint($("#recentList"), { title: "Недавние" });
+      if (S.view === "recent") paint($("#recentBody"), { title: "Недавние" });
     } catch {}
   }
   $("#clearRecent").addEventListener("click", async () => {
     try {
-      await api("/api/recent", { method: "POST", body: { track: {} } }).catch(() => {});
-      // nothing to clear server-side apart from rewriting an empty file
-      await fetch("/api/recent").catch(() => {});
-      toast("История хранится локально в data/recent.json");
-    } catch {}
+      await api("/api/recent/clear", { method: "POST" });
+      toast("История очищена", "ok");
+      loadRecent();
+    } catch (e) { toast(e.message, "err"); }
   });
 
   // ───────────────────────────── settings ─────────────────────────────
@@ -601,13 +576,13 @@
   $("#setQuality").addEventListener("change", async (e) => {
     S.prefs = (await api("/api/prefs", { method: "POST", body: { quality: e.target.value } })).prefs;
     toast("Качество: " + (e.target.value === "low" ? "AAC 96" : "AAC 160"), "ok");
-    if (S.current) playTrack(S.current, { noAutoPlay: false });
+    if (S.current) playTrack(S.current);
   });
   $("#setTheme").addEventListener("change", (e) => applyTheme(e.target.value));
   $("#themeBtn").addEventListener("click", () => {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    applyTheme(next);
-    api("/api/prefs", { method: "POST", body: { theme: next } }).catch(() => {});
+    const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme(t);
+    api("/api/prefs", { method: "POST", body: { theme: t } }).catch(() => {});
   });
 
   // ───────────────────────────── forms ─────────────────────────────
@@ -636,23 +611,25 @@
   }
   function setLowPower(on) {
     document.body.classList.toggle("lowpower", on);
-    if (on) {
-      if (memTimer) { clearInterval(memTimer); memTimer = null; }
-    } else if (!memTimer) {
-      memTimer = setInterval(pollMemory, 12000);
-    }
+    if (on) { if (memTimer) { clearInterval(memTimer); memTimer = null; } }
+    else if (!memTimer) { memTimer = setInterval(pollMemory, 12000); }
   }
   document.addEventListener("visibilitychange", () => setLowPower(document.hidden));
-  window.addEventListener("blur", () => setLowPower(true));
-  window.addEventListener("focus", () => setLowPower(false));
 
-  // global shortcuts
   document.addEventListener("keydown", (e) => {
     if (e.target.matches("input, select, textarea")) return;
     if (e.code === "Space") { e.preventDefault(); togglePlay(); }
-    if (e.code === "ArrowRight") step(1);
-    if (e.code === "ArrowLeft") step(-1);
+    if (e.code === "ArrowRight") next();
+    if (e.code === "ArrowLeft") previous();
   });
+
+  // Exposed for the native shell's global hotkeys (media keys, Ctrl+Alt+…).
+  window.player = {
+    next: () => next(),
+    prev: () => previous(),
+    toggle: () => togglePlay(),
+    seek: (d) => { if (audio.duration) audio.currentTime = Math.max(0, Math.min(audio.duration, audio.currentTime + d)); },
+  };
 
   // ───────────────────────────── boot ─────────────────────────────
   (async () => {
@@ -661,6 +638,11 @@
       S.prefs = p.prefs;
       audio.volume = Number(S.prefs.volume ?? 0.85);
       $("#volumeBar").value = String(Math.round(audio.volume * 100));
+      S.shuffle = !!S.prefs.shuffle;
+      $("#shuffleBtn").classList.toggle("active", S.shuffle);
+      S.repeat = S.prefs.repeat || "off";
+      if (S.repeat !== "off") { $("#repeatBtn").classList.add("active"); }
+      $("#repeatBtn").textContent = S.repeat === "one" ? "↻1" : "↻";
     } catch {}
     loadRecent();
     pollMemory();

@@ -19,6 +19,8 @@ BUILD = ROOT / "build"
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build SoundCloudPlayer.exe")
     ap.add_argument("--console", action="store_true", help="console build (debugging)")
+    ap.add_argument("--onedir", action="store_true",
+                    help="build a folder bundle instead of a single .exe")
     opts = ap.parse_args()
 
     sep = ";" if os.name == "nt" else ":"
@@ -31,8 +33,11 @@ def main() -> int:
         "--distpath", str(DIST),
         "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD),
-        # one-folder: the one-file bootloader fails on non-ASCII install paths
+        # Single .exe by default: one obvious file to run. This is only safe
+        # because the app reinstall itself into an ASCII path when needed —
+        # the one-file bootloader cannot start from a Cyrillic path.
         "--console" if opts.console else "--windowed",
+        *([] if opts.onedir else ["--onefile"]),
         "--icon", str(ROOT / "assets" / "icon.ico"),
         "--add-data", f"{ROOT / 'web' / 'templates'}{sep}web/templates",
         "--add-data", f"{ROOT / 'web' / 'static'}{sep}web/static",
@@ -59,11 +64,15 @@ def main() -> int:
     if rc != 0:
         return rc
 
-    exe = DIST / name / f"{name}.exe"
+    if opts.onedir:
+        exe = DIST / name / f"{name}.exe"
+        total = sum(f.stat().st_size for f in (DIST / name).rglob("*") if f.is_file())
+        print(f"\nBuilt: {exe}\nFolder size: {total / 1e6:.0f} MB")
+    else:
+        exe = DIST / f"{name}.exe"
+        print(f"\nBuilt: {exe}\nSize: {exe.stat().st_size / 1e6:.0f} MB")
     if not exe.exists():
         raise SystemExit("build finished but the exe is missing")
-    total = sum(f.stat().st_size for f in (DIST / name).rglob("*") if f.is_file())
-    print(f"\nBuilt: {exe}\nFolder size: {total / 1e6:.0f} MB")
     return 0
 
 
